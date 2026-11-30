@@ -11,7 +11,8 @@ import { createColorFn, DEFAULT_PALETTE } from './color/scale';
 import { dataRange, percentileDomain, rollingMedian } from './metrics/stats';
 import { findOverlaps, laneOffsets } from './metrics/overlap';
 import { buildSegments } from './data_model/segments';
-import { ParseError, type BumpEvent, type MetricColumn, type Track } from './data_model/track';
+import { ParseError, type MetricColumn, type Track } from './data_model/track';
+import { DEFAULT_BUMP_OPTIONS, MIN_BUMP_THRESHOLD, findBumps, type BumpSource } from './metrics/bumps';
 import { renderLegend } from './ui/legend';
 import { parseCsvFiles } from './parse/csv';
 import { groupDrives, readHeader, type PickedFile } from './parse/drives';
@@ -28,11 +29,12 @@ const legend = document.getElementById('legend');
 if (!legend) throw new Error('Missing #legend element');
 const map = initMap(container);
 
-/** One recorded drive: its own track, scores and raw columns, looked up by name. */
+/** One recorded drive: its own track, scores and raw columns (looked up by name), and bump data. */
 interface Drive {
   name: string;
   track: Track;
   layers: Map<string, MetricColumn>;
+  bumps: BumpSource | null;
 }
 
 /**
@@ -94,7 +96,39 @@ const controls = setupMetricControls(
 );
 
 const showBumps = document.getElementById('show-bumps') as HTMLInputElement;
-showBumps.addEventListener('change', () => setBumpsVisible(map, showBumps.checked));
+const bumpThreshold = document.getElementById('bump-threshold') as HTMLInputElement;
+const bumpCount = document.getElementById('bump-count') as HTMLElement;
+const MAX_BUMP_THRESHOLD = 20;
+bumpThreshold.min = String(MIN_BUMP_THRESHOLD);
+bumpThreshold.max = String(MAX_BUMP_THRESHOLD);
+bumpThreshold.value = String(DEFAULT_BUMP_OPTIONS.threshold);
+
+/** The threshold input as a number in range, written back so the box shows what is used. */
+function readThreshold(): number {
+  let t = Number(bumpThreshold.value);
+  if (bumpThreshold.value.trim() === '' || !Number.isFinite(t)) t = DEFAULT_BUMP_OPTIONS.threshold;
+  t = Math.min(MAX_BUMP_THRESHOLD, Math.max(MIN_BUMP_THRESHOLD, t));
+  bumpThreshold.value = String(t);
+  return t;
+}
+
+/** Re-find every drive's bumps at the current threshold (fast: the baseline work is done at load). */
+function updateBumps(): void {
+  const drives = current?.drives ?? [];
+  const threshold = readThreshold();
+  const multi = drives.length > 1;
+  const events = drives.flatMap((d) =>
+    d.bumps ? findBumps(d.bumps, { ...DEFAULT_BUMP_OPTIONS, threshold }).map((b) => (multi ? { ...b, drive: d.name } : b)) : [],
+  );
+  setBumpEvents(map, events);
+  bumpCount.textContent = `(${events.length})`;
+}
+
+showBumps.addEventListener('change', () => {
+  setBumpsVisible(map, showBumps.checked);
+  bumpThreshold.disabled = !showBumps.checked;
+});
+bumpThreshold.addEventListener('change', updateBumps);
 
 /** Names in first-seen order across drives. */
 const unionNames = (lists: string[][]) => [...new Set(lists.flat())];
@@ -116,7 +150,6 @@ async function loadFiles(picked: PickedFile[]): Promise<void> {
     const parsed = await Promise.allSettled(groups.map((g) => parseCsvFiles(g.files.map((i) => (picked[i] as PickedFile).file))));
     const drives: Drive[] = [];
     const scoreNames: string[][] = [];
-    const bumpEvents: BumpEvent[] = [];
     const multi = groups.length > 1;
     parsed.forEach((result, k) => {
       const name = (groups[k] as (typeof groups)[number]).name;
@@ -126,11 +159,10 @@ async function loadFiles(picked: PickedFile[]): Promise<void> {
         notes.push(`${prefix}${e instanceof ParseError ? e.message : `could not load (${String(e)})`}`);
         return;
       }
-      const { track, dropped, skipped, bumpEvents: bumps, series } = result.value;
+      const { track, dropped, skipped, bumps, series } = result.value;
       const { scores, unavailable, failed } = computeScores(track, series);
-      drives.push({ name, track, layers: new Map([...scores, ...track.metrics].map((m) => [m.name, m])) });
+      drives.push({ name, track, layers: new Map([...scores, ...track.metrics].map((m) => [m.name, m])), bumps });
       scoreNames.push(scores.map((m) => m.name));
-      bumpEvents.push(...bumps.map((b) => (multi ? { ...b, drive: name } : b)));
 
       if (failed.length) notes.push(`${prefix}score errors: ${failed.map((f) => `${f.label} (${f.reason})`).join('; ')}`);
       failed.forEach((f) => console.error(`${prefix}Score "${f.label}" failed: ${f.reason}`));
@@ -156,7 +188,7 @@ async function loadFiles(picked: PickedFile[]): Promise<void> {
     state = { metricIndex: 0, smoothing: false, window: 5 };
     (document.getElementById('controls') as HTMLElement).hidden = false;
     render(current, state);
-    setBumpEvents(map, bumpEvents);
+    updateBumps();
     fitToTracks(map, drives.map((d) => d.track));
 
     const points = drives.reduce((n, d) => n + d.track.lat.length, 0);
@@ -166,7 +198,6 @@ async function loadFiles(picked: PickedFile[]): Promise<void> {
       summary.unshift(`${drives.length} drives`);
       summary.push(`${Math.round((100 * shared) / points)}% of points overlap another drive`);
     }
-    if (bumpEvents.length) summary.push(`${bumpEvents.length} candidate spikes marked`);
     if (unpaired.length) summary.push(`no GPS file for: ${unpaired.join(', ')}`);
     if (ignored.length) console.info('Ignored (no "Time (s)" column):', ignored.join(', '));
     setStatus(status as HTMLElement, [...summary, ...notes].join(' · '));

@@ -8,7 +8,7 @@ import {
   type SkippedColumn,
 } from '../data_model/track';
 import { MIN_NUMERIC_RATIO, isLat, isLong, isTime, makeSeries, parseCell, parseRows } from './csv';
-import { detectBumpEvents, type AccelerationSample, type GpsSample } from '../metrics/bumps';
+import { bumpSource, type AccelerationSample, type BumpSource, type GpsSample } from '../metrics/bumps';
 
 export interface NamedCsv {
   name: string;
@@ -20,7 +20,8 @@ export interface NamedTable {
   rows: string[][];
 }
 
-function detectBumps(tables: NamedTable[]): ReturnType<typeof detectBumpEvents> {
+/** Spike measurements for bump finding, from the accelerometer and GPS tables (null if either is missing). */
+function measureBumps(tables: NamedTable[]): BumpSource | null {
   let accelerationTable: { table: NamedTable; time: number; x: number; y: number; z: number } | undefined;
   let gpsTable: { table: NamedTable; time: number; lat: number; lon: number } | undefined;
   for (const table of tables) {
@@ -35,7 +36,7 @@ function detectBumps(tables: NamedTable[]): ReturnType<typeof detectBumpEvents> 
     const lon = header.findIndex(isLong);
     if (time >= 0 && lat >= 0 && lon >= 0) gpsTable = { table, time, lat, lon };
   }
-  if (!accelerationTable || !gpsTable) return [];
+  if (!accelerationTable || !gpsTable) return null;
 
   const acceleration: AccelerationSample[] = [];
   for (const row of accelerationTable.table.rows.slice(1)) {
@@ -63,7 +64,7 @@ function detectBumps(tables: NamedTable[]): ReturnType<typeof detectBumpEvents> 
       gps.push({ time, latitude, longitude });
     }
   }
-  return detectBumpEvents(acceleration, gps);
+  return bumpSource(acceleration, gps);
 }
 
 /** Header (trimmed) of a table, or an error naming the file if it doesn't start with "Time (s)". */
@@ -196,7 +197,7 @@ export function mergeTables(tables: NamedTable[]): ParseResult {
     metrics.push(...resampleTable(t, headers[i] as string[], timeMetric.values, taken, dropped, skipped, series));
   });
 
-  return { track: { ...result.track, metrics }, dropped, skipped, bumpEvents: detectBumps(tables), series };
+  return { track: { ...result.track, metrics }, dropped, skipped, bumps: measureBumps(tables), series };
 }
 
 /** Parse and merge CSV texts (small inputs, tests, worker). */

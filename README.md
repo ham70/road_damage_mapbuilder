@@ -7,7 +7,7 @@ What the map shows
 The route line follows the GPS coordinates from the location CSV.
 The line color represents what is selected in the Color by menu: either a computed score (see Scoring functions below) or a raw CSV column.
 The red Markers show candidate accelerometer spikes. GPS only records about once a second (about 27 m apart at 60 mph), so each spike is placed between the GPS samples before and after it, in proportion to its time. Click a marker for the spike time and GPS time difference.
-The current road damage detector calculates acceleration magnitude from X/Y/Z, compares it with a rolling median baseline over the surrounding 1.1 seconds (a time span, so phones with different sample rates are treated alike), and only marks events with a GPS sample within 1.5 seconds.
+The current road damage detector calculates acceleration magnitude from X/Y/Z, compares it with a rolling median baseline over the surrounding 1.1 seconds (a time span, so phones with different sample rates are treated alike), and only marks events with a GPS sample within 1.5 seconds. The Bump threshold box next to Show bumps sets how far (in m/s²) the acceleration must rise above that baseline to count; the default is 5. Lower finds more, smaller bumps; higher keeps only the hardest hits. The number of bumps shown is next to Show bumps.
 
 Requirements
 

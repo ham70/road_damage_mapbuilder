@@ -121,7 +121,7 @@ export function parseRows(rows: string[][], { allowNoScores = false, fileName = 
   }
   metrics.push({ name: header[0] as string, values: time.map((v) => (v === null || Number.isNaN(v) ? null : v)) });
 
-  return { track: { lat, lon, metrics, rows: lineNumbers }, dropped, skipped, bumpEvents: [], series };
+  return { track: { lat, lon, metrics, rows: lineNumbers }, dropped, skipped, bumps: null, series };
 }
 
 /** Parse CSV text synchronously (small inputs, tests). */

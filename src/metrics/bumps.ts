@@ -98,23 +98,44 @@ function locateAt(time: number, gps: GpsSample[], maxDelta: number): GpsMatch | 
   return { latitude: nearest.latitude, longitude: nearest.longitude, nearest, delta, interpolated: false };
 }
 
-/** Find transient magnitude rises and attach each event to a sufficiently close GPS sample. */
-export function detectBumpEvents(
+/** Lowest threshold (m/s²) that can be chosen; samples rising less than this are not kept. */
+export const MIN_BUMP_THRESHOLD = 1;
+
+/**
+ * Accelerometer samples that rise at least `MIN_BUMP_THRESHOLD` above their rolling-median
+ * baseline, as parallel arrays sorted by time. This is the slow part of bump detection; it is
+ * done once per drive so the threshold can be changed without recomputing it.
+ */
+export interface SpikeSamples {
+  time: number[];
+  magnitude: number[];
+  /** Rise above the baseline (m/s²). */
+  excess: number[];
+}
+
+/** Everything needed to (re)find a drive's bumps at any threshold. */
+export interface BumpSource {
+  spikes: SpikeSamples;
+  /** GPS samples sorted by time, for placing bumps. */
+  gps: GpsSample[];
+}
+
+/** Rise of each sample's acceleration magnitude above the median of the surrounding `baselineSeconds`. */
+export function measureSpikes(
   acceleration: AccelerationSample[],
-  gps: GpsSample[],
-  options: BumpDetectionOptions = DEFAULT_BUMP_OPTIONS,
-): BumpEvent[] {
-  const half = Math.max(0, options.baselineSeconds) / 2;
-  const gpsByTime = [...gps].sort((a, b) => a.time - b.time);
+  baselineSeconds = DEFAULT_BUMP_OPTIONS.baselineSeconds,
+): SpikeSamples {
+  const half = Math.max(0, baselineSeconds) / 2;
   const samples = acceleration
-    .map((sample) => ({ ...sample, magnitude: Math.hypot(sample.x, sample.y, sample.z) }))
+    .map((sample) => ({ time: sample.time, magnitude: Math.hypot(sample.x, sample.y, sample.z) }))
     .sort((a, b) => a.time - b.time);
+  const out: SpikeSamples = { time: [], magnitude: [], excess: [] };
   // Baseline = median magnitude over [time - half, time + half]. Both edges only move forward,
   // so the window's magnitudes are kept sorted incrementally instead of re-sorted per sample.
   const window: number[] = [];
   let start = 0;
   let end = 0;
-  const excess = samples.map((sample) => {
+  for (const sample of samples) {
     for (; end < samples.length && (samples[end] as (typeof samples)[number]).time <= sample.time + half; end++) {
       const m = (samples[end] as (typeof samples)[number]).magnitude;
       window.splice(lowerBound(window, m), 0, m);
@@ -122,21 +143,43 @@ export function detectBumpEvents(
     for (; (samples[start] as (typeof samples)[number]).time < sample.time - half; start++) {
       window.splice(lowerBound(window, (samples[start] as (typeof samples)[number]).magnitude), 1);
     }
-    return sample.magnitude - medianOfSorted(window);
-  });
+    const excess = sample.magnitude - medianOfSorted(window);
+    // Grouping only ever looks at samples above the threshold, so dropping the rest loses nothing.
+    if (excess >= MIN_BUMP_THRESHOLD) {
+      out.time.push(sample.time);
+      out.magnitude.push(sample.magnitude);
+      out.excess.push(excess);
+    }
+  }
+  return out;
+}
 
+/** The spikes and sorted GPS samples of one drive. */
+export function bumpSource(acceleration: AccelerationSample[], gps: GpsSample[], baselineSeconds?: number): BumpSource {
+  return { spikes: measureSpikes(acceleration, baselineSeconds), gps: [...gps].sort((a, b) => a.time - b.time) };
+}
+
+/**
+ * Bumps at a threshold: samples rising at least `threshold` above their baseline, grouped while
+ * less than `groupingGap` apart, each group reported at its biggest rise and placed on the map.
+ * Fast (no baseline work), so it can run on every threshold change.
+ */
+export function findBumps(
+  { spikes, gps }: BumpSource,
+  { threshold, groupingGap, maxGpsDelta }: Omit<BumpDetectionOptions, 'baselineSeconds'> = DEFAULT_BUMP_OPTIONS,
+): BumpEvent[] {
   const events: BumpEvent[] = [];
   let groupLastTime = -Infinity;
   let groupPeak = -1;
   const finishGroup = () => {
     if (groupPeak < 0) return;
-    const peak = samples[groupPeak] as (typeof samples)[number];
-    const match = locateAt(peak.time, gpsByTime, options.maxGpsDelta);
+    const time = spikes.time[groupPeak] as number;
+    const match = locateAt(time, gps, maxGpsDelta);
     if (match) {
       events.push({
-        time: peak.time,
-        magnitude: peak.magnitude,
-        excess: excess[groupPeak] as number,
+        time,
+        magnitude: spikes.magnitude[groupPeak] as number,
+        excess: spikes.excess[groupPeak] as number,
         latitude: match.latitude,
         longitude: match.longitude,
         gpsTime: match.nearest.time,
@@ -146,17 +189,27 @@ export function detectBumpEvents(
     }
   };
 
-  for (let i = 0; i < samples.length; i++) {
-    if ((excess[i] as number) < options.threshold) continue;
-    const current = samples[i] as (typeof samples)[number];
-    if (groupPeak < 0 || current.time - groupLastTime > options.groupingGap) {
+  for (let i = 0; i < spikes.time.length; i++) {
+    const excess = spikes.excess[i] as number;
+    if (excess < threshold) continue;
+    const time = spikes.time[i] as number;
+    if (groupPeak < 0 || time - groupLastTime > groupingGap) {
       finishGroup();
       groupPeak = i;
-    } else if (groupPeak < 0 || (excess[i] as number) > (excess[groupPeak] as number)) {
+    } else if (excess > (spikes.excess[groupPeak] as number)) {
       groupPeak = i;
     }
-    groupLastTime = current.time;
+    groupLastTime = time;
   }
   finishGroup();
   return events;
+}
+
+/** Both steps at once: measure spikes, then find bumps at `options.threshold`. */
+export function detectBumpEvents(
+  acceleration: AccelerationSample[],
+  gps: GpsSample[],
+  options: BumpDetectionOptions = DEFAULT_BUMP_OPTIONS,
+): BumpEvent[] {
+  return findBumps(bumpSource(acceleration, gps, options.baselineSeconds), options);
 }
