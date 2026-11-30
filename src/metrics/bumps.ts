@@ -14,21 +14,41 @@ export interface GpsSample {
 }
 
 export interface BumpDetectionOptions {
-  baselineWindow: number;
+  /**
+   * Width (s) of the centered rolling-median baseline. Set in seconds, not samples, so phones
+   * with different accelerometer rates compare a spike against the same stretch of road.
+   */
+  baselineSeconds: number;
+  /** Minimum rise (m/s²) of the acceleration magnitude above the baseline. */
   threshold: number;
+  /** Spikes closer together than this (s) are one event. */
   groupingGap: number;
+  /** Max time (s) between a spike and the GPS sample it is placed at. */
   maxGpsDelta: number;
 }
 
 export const DEFAULT_BUMP_OPTIONS: BumpDetectionOptions = {
-  baselineWindow: 11,
+  // ±0.55 s: the same 11 samples the baseline used to be for a ~10 Hz accelerometer
+  // (samples every 0.1006 s), and ~111 samples at 100 Hz.
+  baselineSeconds: 1.1,
   threshold: 5,
   groupingGap: 1.1,
   maxGpsDelta: 1.5,
 };
 
-function median(values: number[]): number {
-  const sorted = [...values].sort((a, b) => a - b);
+/** Index of the first element of ascending `sorted` that is ≥ value. */
+function lowerBound(sorted: number[], value: number): number {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if ((sorted[mid] as number) < value) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function medianOfSorted(sorted: number[]): number {
   const middle = sorted.length >> 1;
   return sorted.length % 2 ? (sorted[middle] as number) : ((sorted[middle - 1] as number) + (sorted[middle] as number)) / 2;
 }
@@ -56,16 +76,24 @@ export function detectBumpEvents(
   gps: GpsSample[],
   options: BumpDetectionOptions = DEFAULT_BUMP_OPTIONS,
 ): BumpEvent[] {
-  const window = Math.max(1, Math.floor(options.baselineWindow) | 1);
-  const half = window >> 1;
-  const samples = acceleration.map((sample) => ({
-    ...sample,
-    magnitude: Math.hypot(sample.x, sample.y, sample.z),
-  }));
-  const excess = samples.map((sample, index) => {
-    const start = Math.max(0, index - half);
-    const end = Math.min(samples.length, index + half + 1);
-    return sample.magnitude - median(samples.slice(start, end).map((neighbor) => neighbor.magnitude));
+  const half = Math.max(0, options.baselineSeconds) / 2;
+  const samples = acceleration
+    .map((sample) => ({ ...sample, magnitude: Math.hypot(sample.x, sample.y, sample.z) }))
+    .sort((a, b) => a.time - b.time);
+  // Baseline = median magnitude over [time - half, time + half]. Both edges only move forward,
+  // so the window's magnitudes are kept sorted incrementally instead of re-sorted per sample.
+  const window: number[] = [];
+  let start = 0;
+  let end = 0;
+  const excess = samples.map((sample) => {
+    for (; end < samples.length && (samples[end] as (typeof samples)[number]).time <= sample.time + half; end++) {
+      const m = (samples[end] as (typeof samples)[number]).magnitude;
+      window.splice(lowerBound(window, m), 0, m);
+    }
+    for (; (samples[start] as (typeof samples)[number]).time < sample.time - half; start++) {
+      window.splice(lowerBound(window, (samples[start] as (typeof samples)[number]).magnitude), 1);
+    }
+    return sample.magnitude - medianOfSorted(window);
   });
 
   const events: BumpEvent[] = [];
