@@ -6,7 +6,7 @@ Currently A detected spike is only classified as a candidate event. Acceleration
 What the map shows
 The route line follows the GPS coordinates from the location CSV.
 The line color represents what is selected in the Color by menu: either a computed score (see Scoring functions below) or a raw CSV column.
-The red Markers show candidate accelerometer spikes matched to nearby GPS samples. Click a marker for the spike time and GPS time difference.
+The red Markers show candidate accelerometer spikes. GPS only records about once a second (about 27 m apart at 60 mph), so each spike is placed between the GPS samples before and after it, in proportion to its time. Click a marker for the spike time and GPS time difference.
 The current road damage detector calculates acceleration magnitude from X/Y/Z, compares it with a rolling median baseline over the surrounding 1.1 seconds (a time span, so phones with different sample rates are treated alike), and only marks events with a GPS sample within 1.5 seconds.
 
 Requirements

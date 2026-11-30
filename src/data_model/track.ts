@@ -38,15 +38,21 @@ export interface SkippedColumn {
   reason: string;
 }
 
-/** A candidate accelerometer spike associated with a nearby GPS sample. */
+/** A candidate accelerometer spike, placed where the car was at that moment. */
 export interface BumpEvent {
   time: number;
   magnitude: number;
   excess: number;
   latitude: number;
   longitude: number;
+  /** Time of the nearest GPS sample and how far (s) it is from the spike. */
   gpsTime: number;
   gpsDelta: number;
+  /**
+   * True when the position was interpolated between the GPS samples either side of the spike;
+   * false when it snapped to the nearest one (no sample on one side, or a GPS dropout).
+   */
+  interpolated: boolean;
   /** Name of the drive it came from, when several drives are loaded. */
   drive?: string;
 }

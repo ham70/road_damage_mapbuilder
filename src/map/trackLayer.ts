@@ -101,7 +101,9 @@ export function setBumpEvents(map: MapLibreMap, events: BumpEvent[]): void {
       (event.drive ? `${event.drive}: ` : '') +
       `Candidate spike at ${event.time.toFixed(2)} s ` +
       `(excess ${event.excess.toFixed(2)} m/s²); ` +
-      `nearest GPS sample ${event.gpsDelta.toFixed(2)} s away.`;
+      (event.interpolated
+        ? `position estimated between GPS samples (nearest ${event.gpsDelta.toFixed(2)} s away).`
+        : `placed at the nearest GPS sample, ${event.gpsDelta.toFixed(2)} s away.`);
     const marker = new Marker({ element, anchor: 'center' })
       .setLngLat([event.longitude, event.latitude])
       .setPopup(new Popup().setDOMContent(details));
