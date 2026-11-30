@@ -35,6 +35,14 @@ Open the local URL printed in the terminal, usually something like http://localh
 
 In the app, choose Open CSV(s) and select Accelerometer.csv and Location.csv together. The app needs both files to calculate and map candidate spikes. The status area reports how many GPS points and candidate spikes were loaded.
 
+Loading several drives
+
+To build a bigger map from several drives, choose Open folder and pick a folder that contains drive folders (for example one holding "Ap drive", "201 south", ...), or drag several drive folders onto the map. Each folder is one drive: its Location file plus the other CSVs next to it. Files that don't start with a "Time (s)" column, such as the meta/ folder, are skipped. If one folder holds several drives, number the files to pair them: Location1.csv with Accelerometer1.csv, Location2.csv with Accelerometer2.csv.
+
+Each drive is scored on its own, then all drives share one color scale. Where drives cover the same road (points within 15 m travelling the same road in either direction), each drive is drawn as its own strand side by side with the others, so no data is hidden.
+
+Scores from different phones are not always comparable: a phone sampling the accelerometer at 100 Hz gives much higher scores than one at 10 Hz on the same road, so compare colors across drives from different devices with care.
+
 
 CSV expectations
 

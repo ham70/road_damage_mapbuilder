@@ -47,6 +47,8 @@ export interface BumpEvent {
   longitude: number;
   gpsTime: number;
   gpsDelta: number;
+  /** Name of the drive it came from, when several drives are loaded. */
+  drive?: string;
 }
 
 export interface ParseResult {

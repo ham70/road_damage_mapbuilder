@@ -15,6 +15,7 @@
         box-shadow: 0 1px 4px rgba(0,0,0,.3); align-self: flex-start;
       }
       #toolbar input[type=file] { display: none; }
+      #open { display: flex; gap: 6px; }
       #controls {
         background: #fff; padding: 6px 10px; border-radius: 4px; box-shadow: 0 1px 4px rgba(0,0,0,.3);
         display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center;
@@ -39,7 +40,10 @@
   </head>
   <body>
     <div id="toolbar">
-      <label>Open CSV(s)<input id="file-input" type="file" multiple accept=".csv,text/csv" /></label>
+      <div id="open">
+        <label>Open CSV(s)<input id="file-input" type="file" multiple accept=".csv,text/csv" /></label>
+        <label title="Pick a drive folder, or a folder of drive folders">Open folder<input id="folder-input" type="file" webkitdirectory /></label>
+      </div>
       <div id="controls" hidden>
         <label>Color by <select id="metric"></select></label>
         <label><input id="smooth" type="checkbox" /> Smooth</label>
