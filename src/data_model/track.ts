@@ -1,3 +1,5 @@
+import type { BumpSource } from '../metrics/bumps';
+
 /** One numeric score column. `null` marks a missing value in an otherwise valid row. */
 export interface MetricColumn {
   name: string;
@@ -61,7 +63,8 @@ export interface ParseResult {
   track: Track;
   dropped: DroppedRow[];
   skipped: SkippedColumn[];
-  bumpEvents: BumpEvent[];
+  /** Accelerometer spikes and GPS for finding bumps at any threshold; null without both files. */
+  bumps: BumpSource | null;
   /** Every numeric column of every file at its native rate, for scoring functions. */
   series: Series[];
 }

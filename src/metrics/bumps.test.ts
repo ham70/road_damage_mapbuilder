@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { detectBumpEvents, type AccelerationSample, type GpsSample } from './bumps';
+import { bumpSource, DEFAULT_BUMP_OPTIONS, detectBumpEvents, findBumps, type AccelerationSample, type GpsSample } from './bumps';
 
 /** 4 s of resting gravity at `hz`, with a +8 m/s² jolt on Z lasting `bumpSeconds` from `at` s. */
 function recording(hz: number, bumpSeconds: number, at = 2): AccelerationSample[] {
@@ -56,5 +56,11 @@ describe('detectBumpEvents', () => {
     // 3.2 s gap: a spike within 1.5 s of one end snaps to it; one in the middle is not placed.
     expect(detectBumpEvents(recording(100, 0.02, 1.4), dropout)[0]).toMatchObject({ latitude: 42, interpolated: false });
     expect(detectBumpEvents(recording(100, 0.02, 1.6), dropout)).toEqual([]);
+  });
+
+  test('one measurement can be re-thresholded: an 8 m/s² jolt counts at 5 and 8 but not at 9', () => {
+    const source = bumpSource(recording(100, 0.2), gps);
+    const at = (threshold: number) => findBumps(source, { ...DEFAULT_BUMP_OPTIONS, threshold }).length;
+    expect([at(5), at(8), at(9)]).toEqual([1, 1, 0]);
   });
 });
