@@ -1,46 +1,81 @@
 import { initMap } from './map/map';
 import {
-  fitToTrack,
+  fitToTracks,
   segmentsToGeoJSON,
   setBumpEvents,
   setBumpsVisible,
   setSegments,
+  type DrawnSegment,
 } from './map/trackLayer';
 import { createColorFn, DEFAULT_PALETTE } from './color/scale';
 import { dataRange, percentileDomain, rollingMedian } from './metrics/stats';
+import { findOverlaps, laneOffsets } from './metrics/overlap';
 import { buildSegments } from './data_model/segments';
-import { ParseError, type MetricColumn, type Track } from './data_model/track';
+import { ParseError, type BumpEvent, type MetricColumn, type Track } from './data_model/track';
 import { renderLegend } from './ui/legend';
 import { parseCsvFiles } from './parse/csv';
+import { groupDrives, readHeader, type PickedFile } from './parse/drives';
 import { setStatus, setupFileInput, setupMetricControls, type ControlState } from './ui/controls';
 import { computeScores } from './scoring/registry';
 
 const container = document.getElementById('map');
-const input = document.getElementById('file-input') as HTMLInputElement | null;
+const fileInput = document.getElementById('file-input') as HTMLInputElement | null;
+const folderInput = document.getElementById('folder-input') as HTMLInputElement | null;
 const status = document.getElementById('status');
-if (!container || !input || !status) throw new Error('Missing required page elements');
+if (!container || !fileInput || !folderInput || !status) throw new Error('Missing required page elements');
 
 const legend = document.getElementById('legend');
 if (!legend) throw new Error('Missing #legend element');
 const map = initMap(container);
 
-/** What the "Color by" menu offers: computed scores first, then the raw CSV columns. */
-let current: { track: Track; layers: MetricColumn[] } | null = null;
+/** One recorded drive: its own track, scores and raw columns, looked up by name. */
+interface Drive {
+  name: string;
+  track: Track;
+  layers: Map<string, MetricColumn>;
+}
+
+/**
+ * Everything loaded. `metricNames` is what the "Color by" menu offers: scores first, then raw
+ * columns. `lanes` places drives that cover the same road side by side ([drive][point]).
+ */
+interface Loaded {
+  drives: Drive[];
+  metricNames: string[];
+  lanes: number[][];
+}
+
+let current: Loaded | null = null;
 let state: ControlState = { metricIndex: 0, smoothing: false, window: 5 };
 
-/** Smoothing affects color only; geometry always uses the raw track. */
-function render({ track, layers }: NonNullable<typeof current>, { metricIndex, smoothing, window }: ControlState): void {
-  const metric = layers[metricIndex];
-  if (!metric) return;
-  const values = smoothing ? rollingMedian(metric.values, window) : metric.values;
-  const domain = percentileDomain(values);
+/**
+ * Each drive is smoothed separately; all drives share one color scale. Smoothing affects color
+ * only; geometry always uses the raw tracks.
+ */
+function render({ drives, metricNames, lanes }: Loaded, { metricIndex, smoothing, window }: ControlState): void {
+  const name = metricNames[metricIndex];
+  if (name === undefined) return;
+  const values = drives.map((d) => {
+    const metric = d.layers.get(name);
+    if (!metric) return d.track.lat.map(() => null);
+    return smoothing ? rollingMedian(metric.values, window) : metric.values;
+  });
+  const all = values.flat();
+  const domain = percentileDomain(all);
   if (!domain) {
-    throw new ParseError(`Column "${metric.name}" has no values to color.`);
+    throw new ParseError(`Column "${name}" has no values to color.`);
   }
   const opts = { palette: DEFAULT_PALETTE, domain, invert: false };
-  const segments = buildSegments(track, values);
+  // Each drive gets its own segments, so no line joins the end of one drive to the start of the next.
+  const segments: DrawnSegment[] = drives.flatMap((d, k) =>
+    buildSegments(d.track, values[k] as (number | null)[]).map((s) => ({
+      ...s,
+      lane: lanes[k]?.[s.index] ?? 0,
+    })),
+  );
   setSegments(map, segmentsToGeoJSON(segments, createColorFn(opts)));
-  renderLegend(legend as HTMLElement, metric.name, opts.palette, opts.invert, domain, dataRange(values), metric.description);
+  const description = drives.map((d) => d.layers.get(name)?.description).find((s) => s !== undefined);
+  renderLegend(legend as HTMLElement, name, opts.palette, opts.invert, domain, dataRange(all), description);
 }
 
 const controls = setupMetricControls(
@@ -61,40 +96,84 @@ const controls = setupMetricControls(
 const showBumps = document.getElementById('show-bumps') as HTMLInputElement;
 showBumps.addEventListener('change', () => setBumpsVisible(map, showBumps.checked));
 
-async function loadFiles(files: File[]): Promise<void> {
-  const label = files.map((f) => f.name).join(', ');
+/** Names in first-seen order across drives. */
+const unionNames = (lists: string[][]) => [...new Set(lists.flat())];
+
+async function loadFiles(picked: PickedFile[]): Promise<void> {
+  const label = picked.length === 1 ? (picked[0] as PickedFile).path : `${picked.length} files`;
   setStatus(status as HTMLElement, `Loading ${label}…`);
   try {
-    const { track, dropped, skipped, bumpEvents, series } = await parseCsvFiles(files);
-    const { scores, unavailable, failed } = computeScores(track, series);
-    current = { track, layers: [...scores, ...track.metrics] };
+    const headers = await Promise.all(picked.map((p) => readHeader(p.file)));
+    const { drives: groups, ignored, unpaired } = groupDrives(picked.map((p, i) => ({ path: p.path, header: headers[i] ?? [] })));
+    if (groups.length === 0) {
+      const why = ignored.length
+        ? `${ignored.join(', ')} ${ignored.length === 1 ? "doesn't" : "don't"} start with a "Time (s)" column.`
+        : 'No file has "Time (s)", latitude and longitude as its first three columns.';
+      throw new ParseError(`Nothing to map: ${why}`);
+    }
+
+    const notes: string[] = [];
+    const parsed = await Promise.allSettled(groups.map((g) => parseCsvFiles(g.files.map((i) => (picked[i] as PickedFile).file))));
+    const drives: Drive[] = [];
+    const scoreNames: string[][] = [];
+    const bumpEvents: BumpEvent[] = [];
+    const multi = groups.length > 1;
+    parsed.forEach((result, k) => {
+      const name = (groups[k] as (typeof groups)[number]).name;
+      const prefix = multi ? `${name}: ` : '';
+      if (result.status === 'rejected') {
+        const e = result.reason;
+        notes.push(`${prefix}${e instanceof ParseError ? e.message : `could not load (${String(e)})`}`);
+        return;
+      }
+      const { track, dropped, skipped, bumpEvents: bumps, series } = result.value;
+      const { scores, unavailable, failed } = computeScores(track, series);
+      drives.push({ name, track, layers: new Map([...scores, ...track.metrics].map((m) => [m.name, m])) });
+      scoreNames.push(scores.map((m) => m.name));
+      bumpEvents.push(...bumps.map((b) => (multi ? { ...b, drive: name } : b)));
+
+      if (failed.length) notes.push(`${prefix}score errors: ${failed.map((f) => `${f.label} (${f.reason})`).join('; ')}`);
+      failed.forEach((f) => console.error(`${prefix}Score "${f.label}" failed: ${f.reason}`));
+      if (unavailable.length) {
+        console.info(`${prefix}Unavailable scores:`, unavailable.map((u) => `${u.label}: ${u.reason}`).join('\n'));
+      }
+      if (dropped.length) {
+        const first = dropped[0];
+        notes.push(`${prefix}${dropped.length} rows dropped (first: line ${first?.row}, ${first?.reason})`);
+      }
+      if (skipped.length) notes.push(`${prefix}skipped columns: ${skipped.map((s) => s.name).join(', ')}`);
+    });
+    if (drives.length === 0) throw new ParseError(notes.join(' · '));
+
+    const scoreList = unionNames(scoreNames);
+    const rawList = unionNames(drives.map((d) => d.track.metrics.map((m) => m.name))).filter((n) => !scoreList.includes(n));
+    const overlaps = findOverlaps(drives.map((d) => d.track));
+    current = { drives, metricNames: [...scoreList, ...rawList], lanes: laneOffsets(overlaps) };
     controls.setMetrics([
-      { label: 'Scores', names: scores.map((m) => m.name) },
-      { label: 'Raw columns', names: track.metrics.map((m) => m.name) },
+      { label: 'Scores', names: scoreList },
+      { label: 'Raw columns', names: rawList },
     ]);
     state = { metricIndex: 0, smoothing: false, window: 5 };
     (document.getElementById('controls') as HTMLElement).hidden = false;
     render(current, state);
     setBumpEvents(map, bumpEvents);
-    fitToTrack(map, track);
-    const notes = [`${track.lat.length} points`, `${scores.length} scores`];
-    if (failed.length) notes.push(`score errors: ${failed.map((f) => `${f.label} (${f.reason})`).join('; ')}`);
-    if (unavailable.length) {
-      notes.push(`${unavailable.length} scores unavailable for these files (see console)`);
-      console.info('Unavailable scores:', unavailable.map((u) => `${u.label}: ${u.reason}`).join('\n'));
+    fitToTracks(map, drives.map((d) => d.track));
+
+    const points = drives.reduce((n, d) => n + d.track.lat.length, 0);
+    const summary = [`${points} points`, `${scoreList.length} scores`];
+    if (drives.length > 1) {
+      const shared = overlaps.flat().filter((m) => m.length > 0).length;
+      summary.unshift(`${drives.length} drives`);
+      summary.push(`${Math.round((100 * shared) / points)}% of points overlap another drive`);
     }
-    failed.forEach((f) => console.error(`Score "${f.label}" failed: ${f.reason}`));
-    if (bumpEvents.length) notes.push(`${bumpEvents.length} candidate spikes marked`);
-    if (dropped.length) {
-      const first = dropped[0];
-      notes.push(`${dropped.length} rows dropped (first: line ${first?.row}, ${first?.reason})`);
-    }
-    if (skipped.length) notes.push(`skipped columns: ${skipped.map((s) => s.name).join(', ')}`);
-    setStatus(status as HTMLElement, notes.join(' · '));
+    if (bumpEvents.length) summary.push(`${bumpEvents.length} candidate spikes marked`);
+    if (unpaired.length) summary.push(`no GPS file for: ${unpaired.join(', ')}`);
+    if (ignored.length) console.info('Ignored (no "Time (s)" column):', ignored.join(', '));
+    setStatus(status as HTMLElement, [...summary, ...notes].join(' · '));
   } catch (e) {
     const msg = e instanceof ParseError ? e.message : `Could not load ${label}: ${String(e)}`;
     setStatus(status as HTMLElement, msg, true);
   }
 }
 
-setupFileInput(container, input, (fs) => void loadFiles(fs));
+setupFileInput(container, [fileInput, folderInput], (fs) => void loadFiles(fs));

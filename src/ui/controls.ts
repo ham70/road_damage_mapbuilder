@@ -1,14 +1,50 @@
-/** File picker + drag-and-drop. Calls `onFiles` with the chosen CSV(s). */
+import type { PickedFile } from '../parse/drives';
+
+/** Skip dependency folders and hidden folders when walking a picked or dropped directory. */
+const isWanted = (path: string) =>
+  /\.csv$/i.test(path) && !path.split('/').some((part) => part === 'node_modules' || part.startsWith('.'));
+
+const fileOf = (entry: FileSystemFileEntry) => new Promise<File>((resolve, reject) => entry.file(resolve, reject));
+
+/** Every file under the dropped entries, with its path relative to what was dropped. */
+async function walkEntries(entries: FileSystemEntry[]): Promise<PickedFile[]> {
+  const out: PickedFile[] = [];
+  const walk = async (entry: FileSystemEntry): Promise<void> => {
+    const path = entry.fullPath.replace(/^\/+/, '');
+    if (entry.isFile) {
+      if (isWanted(path)) out.push({ file: await fileOf(entry as FileSystemFileEntry), path });
+    } else if (entry.isDirectory && !entry.name.startsWith('.') && entry.name !== 'node_modules') {
+      const reader = (entry as FileSystemDirectoryEntry).createReader();
+      // readEntries returns results in batches; an empty batch means done.
+      for (;;) {
+        const batch = await new Promise<FileSystemEntry[]>((resolve, reject) => reader.readEntries(resolve, reject));
+        if (batch.length === 0) break;
+        for (const child of batch) await walk(child);
+      }
+    }
+  };
+  for (const entry of entries) await walk(entry);
+  return out;
+}
+
+/**
+ * File and folder pickers + drag-and-drop (files or whole folders). Calls `onFiles` with every
+ * CSV chosen, each with its path relative to the picked/dropped folder so drives can be grouped.
+ */
 export function setupFileInput(
   dropTarget: HTMLElement,
-  input: HTMLInputElement,
-  onFiles: (files: File[]) => void,
+  inputs: HTMLInputElement[],
+  onFiles: (files: PickedFile[]) => void,
 ): void {
-  input.addEventListener('change', () => {
-    const files = Array.from(input.files ?? []);
-    if (files.length) onFiles(files);
-    input.value = '';
-  });
+  for (const input of inputs) {
+    input.addEventListener('change', () => {
+      const files = Array.from(input.files ?? [])
+        .map((file) => ({ file, path: file.webkitRelativePath || file.name }))
+        .filter((f) => isWanted(f.path));
+      input.value = '';
+      if (files.length) onFiles(files);
+    });
+  }
 
   let depth = 0;
   dropTarget.addEventListener('dragenter', (e) => {
@@ -27,8 +63,16 @@ export function setupFileInput(
     e.preventDefault();
     depth = 0;
     dropTarget.classList.remove('dragging');
-    const files = Array.from(e.dataTransfer?.files ?? []);
-    if (files.length) onFiles(files);
+    // Entries must be taken synchronously: the DataTransfer is emptied once this handler returns.
+    const entries = Array.from(e.dataTransfer?.items ?? [])
+      .map((item) => item.webkitGetAsEntry?.() ?? null)
+      .filter((entry): entry is FileSystemEntry => entry !== null);
+    const plain = Array.from(e.dataTransfer?.files ?? []).map((file) => ({ file, path: file.name }));
+    void (entries.length ? walkEntries(entries) : Promise.resolve(plain.filter((f) => isWanted(f.path)))).then(
+      (files) => {
+        if (files.length) onFiles(files);
+      },
+    );
   });
 }
 
@@ -73,7 +117,11 @@ export function setupMetricControls(
     if (!Number.isFinite(w) || w < 3) w = 3;
     if (w % 2 === 0) w += 1;
     windowInput.value = String(w);
-    return { metricIndex: select.selectedIndex, smoothing: smoothBox.checked, window: w };
+    return {
+      metricIndex: select.selectedIndex,
+      smoothing: smoothBox.checked,
+      window: w,
+    };
   };
   const changed = () => {
     windowInput.disabled = !smoothBox.checked;
